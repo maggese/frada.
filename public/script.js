@@ -11,7 +11,6 @@ const CONFIG = {
 const HORARIOS = ["20:00", "20:15", "20:30", "20:45", "21:00", "21:15"];
 const DIAS_PERMITIDOS = [5, 6];
 const DIAS_VENTANA = 60;
-const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
 const formulario = document.getElementById("form-reserva");
@@ -64,8 +63,8 @@ function agregarLinkCancelar(url, email) {
   mensaje.append(document.createElement("br"), texto, enlace);
 }
 
-/* Consulta la disponibilidad usando JSONP: una etiqueta <script> no está sujeta a CORS */
-function consultar(params) {
+/* Consulta o registra usando JSONP: una etiqueta <script> no está sujeta a CORS */
+function consultar(params, espera = 20000) {
   return new Promise((resolve, reject) => {
     const nombreCb = `fradaCb_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     const script = document.createElement("script");
@@ -77,7 +76,7 @@ function consultar(params) {
     const limite = setTimeout(() => {
       limpiar();
       reject(new Error("tiempo agotado"));
-    }, 20000);
+    }, espera);
 
     window[nombreCb] = (datos) => {
       clearTimeout(limite);
@@ -275,10 +274,9 @@ formulario.addEventListener("submit", async (evento) => {
   mostrar("Enviando tu reserva...");
 
   try {
-    // La página no lee la respuesta del script (el navegador la bloquea). La reserva se envía igual
-    // y el link de cancelación se arma acá, con un código que genera la propia página.
+    // El código lo genera la página para armar el link de cancelación.
     const token = crypto.randomUUID();
-    const params = new URLSearchParams({
+    const res = await consultar({
       accion: "reservar",
       nombre,
       telefono,
@@ -288,19 +286,22 @@ formulario.addEventListener("submit", async (evento) => {
       hora: horaElegida,
       comentarios: datos.comentarios || "",
       token,
-    });
+    }, 45000);
 
-    await fetch(`${CONFIG.endpointReservas}?${params.toString()}`, { mode: "no-cors" });
+    if (!res.ok) {
+      mostrar(res.error || "No pudimos registrar la reserva. Escribinos por Instagram.", "error");
+      cargarDisponibilidad();
+      return;
+    }
 
-    const [añoE, mesE, diaE] = fechaElegida.split("-").map(Number);
-    const fechaTexto = `${DIAS[new Date(añoE, mesE - 1, diaE).getDay()]} ${diaE} de ${MESES[mesE - 1]}`;
-    mostrar(`¡Listo, ${nombre}! Recibimos tu reserva para el ${fechaTexto} a las ${horaElegida} hs.`, "ok");
+    mostrar(`¡Listo, ${nombre}! Tu mesa para el ${res.fechaTexto} a las ${horaElegida} hs está reservada.`, "ok");
     agregarLinkCancelar(`${CONFIG.endpointReservas}?accion=cancelar&token=${token}`, email);
     resetearFormulario();
 
-    setTimeout(cargarDisponibilidad, 2000);
+    cargarDisponibilidad();
   } catch (error) {
-    mostrar("Hubo un problema de conexión. Escribinos por Instagram y lo resolvemos.", "error");
+    // Sin respuesta no se sabe si la reserva llegó a registrarse: no hay que invitar a reenviarla.
+    mostrar("No pudimos confirmar tu reserva. Antes de volver a intentar, revisá si te llegó el mail de confirmación o escribinos por Instagram.", "error");
   } finally {
     botonReserva.disabled = false;
   }

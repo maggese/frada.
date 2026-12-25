@@ -7,7 +7,7 @@ Sitio estático con carta, horarios, reservas online conectadas a Google Calenda
 - Reservas: viernes y sábados, de 20:00 a 21:15 hs.
 - Instagram: [@frada.ba](https://www.instagram.com/frada.ba)
 - Cómo llegar: [Google Maps](https://maps.app.goo.gl/DLDHQESYEP1AhfUH8)
-- Hosting: Cloudflare Workers (archivos estáticos).
+- Hosting: Cloudflare Pages.
 
 ---
 
@@ -30,7 +30,7 @@ frada/
 │       └── carta-frada.pdf      # Carta completa
 ├── apps-script/
 │   └── Code.gs              # Backend de reservas (se pega en Google Apps Script, no se publica)
-├── wrangler.jsonc           # Configuración de Cloudflare Workers
+├── wrangler.jsonc           # Configuración de Cloudflare Pages
 └── README.md
 ```
 
@@ -64,7 +64,7 @@ Reglas que aplica el backend (además de las del formulario):
 - Solo viernes y sábados.
 - Solo horarios entre 20:00 y 21:15 (intervalos de 15 minutos).
 - Duración estimada de la mesa: 90 minutos (`DURACION_MIN`).
-- Cupo de 12 reservas por horario (`MAX_RESERVAS_POR_HORARIO`).
+- Hasta 30 personas al mismo tiempo (`CAPACIDAD_PERSONAS`).
 - Opcional: envío de un mail de aviso al local (`EMAIL_AVISOS`).
 
 ### Instalación del backend (una sola vez, desde la cuenta de Google del local)
@@ -94,24 +94,21 @@ Mientras `endpointReservas` esté vacío, el formulario muestra un aviso de que 
 |---|---|
 | Carta (precios, platos) | Reemplazar `public/assets/carta-frada.pdf` (mismo nombre) |
 | Horario general | Franja de datos y sección "Cómo llegar" en `public/index.html` |
-| Horario de reservas | Opciones del `<select name="hora">` en `public/index.html` y `HORARIOS_VALIDOS` en `Code.gs` |
+| Horario de reservas | `HORARIOS` en `public/script.js` y `HORARIOS_VALIDOS` en `Code.gs` |
 | Reseñas | Tarjetas `.tarjeta-resena` en `public/index.html` y la calificación de la sección |
 | Fotos | Reemplazar los archivos de `public/assets/` respetando el nombre |
-| Cupo por horario | `MAX_RESERVAS_POR_HORARIO` en `Code.gs` |
+| Capacidad del sector de reservas | `CAPACIDAD_PERSONAS` en `Code.gs` |
 | Colores | Variables `:root` al inicio de `public/styles.css` |
 
 ---
 
 ## Despliegue en Cloudflare
 
-El sitio se despliega como **Cloudflare Workers con archivos estáticos**, según `wrangler.jsonc`:
+El sitio se despliega como proyecto de **Cloudflare Pages** (`frada`), conectado a este repositorio:
 
-- `assets.directory` apunta a `./public`, así que solo se publica esa carpeta.
-- Para desplegar desde GitHub: en Cloudflare, Workers & Pages → el Worker → conectar el repositorio.
-  - Comando de build: vacío.
-  - Comando de deploy: `npx wrangler deploy` (valor por defecto).
-- Cada push a `main` vuelve a publicar el sitio.
-- Si el Worker tiene otro nombre en Cloudflare, cambiar `"name"` en `wrangler.jsonc`.
+- `pages_build_output_dir` en `wrangler.jsonc` apunta a `./public`, así que solo se publica esa carpeta.
+- No hay comando de build.
+- Cada push a `main` vuelve a publicar el sitio. Las demás ramas generan una vista previa.
 
 ---
 

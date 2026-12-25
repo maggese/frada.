@@ -4,83 +4,248 @@
  * Cómo instalarlo (desde la cuenta de Google del local):
  *  1. Entrá a script.google.com → Nuevo proyecto. Pegá este código.
  *  2. Configuración del proyecto → Zona horaria: America/Argentina/Buenos_Aires.
- *  3. Implementar → Nueva implementación → Tipo: Aplicación web.
+ *  3. Implementar → Aplicación web.
  *       Ejecutar como: Yo · Quién tiene acceso: Cualquier usuario.
  *  4. Copiá la URL que termina en /exec y pegala en script.js (CONFIG.endpointReservas).
  *  5. La primera vez Google pide permisos para Calendar y Gmail: aceptalos.
  */
 
 const NOMBRE_CALENDARIO = "Reservas frada.";
-const DURACION_MIN = 90;                       // duración estimada de la mesa
-const MAX_RESERVAS_POR_HORARIO = 12;           // ajustá según la capacidad del local
+const DURACION_MIN = 90;                 // tiempo que ocupa una reserva
+const CAPACIDAD_PERSONAS = 30;           // personas máximas que entran en el sector de reservas
+const PERSONAS_POR_DEFECTO = 2;          // para eventos cargados a mano sin dato de personas
 const HORARIOS_VALIDOS = ["20:00", "20:15", "20:30", "20:45", "21:00", "21:15"];
-const DIAS_PERMITIDOS = [5, 6];                // 5 = viernes, 6 = sábado
-const EMAIL_AVISOS = "";                       // opcional: mail del local para recibir cada reserva
+const DIAS_PERMITIDOS = [5, 6];          // 5 = viernes, 6 = sábado
+const EMAIL_AVISOS = "";                 // mail del local para recibir cada reserva (opcional)
+const DIRECCION = "Av. San Martín 1960, Caballito, CABA";
+const URL_SITIO = "https://frada.pages.dev";
 
-function doPost(e) {
+/* Único punto de entrada. Según "accion" consulta, reserva o cancela. */
+function doGet(e) {
+  const p = e.parameter;
+
+  // Cancelación: se abre desde el link del mail o de la pantalla de confirmación
+  if (p.accion === "cancelar") return paginaCancelacion(p.token);
+
+  let resultado;
   try {
-    const datos = JSON.parse(e.postData.contents);
-    const nombre = String(datos.nombre || "").trim().slice(0, 80);
-    const telefono = String(datos.telefono || "").trim().slice(0, 40);
-    const personas = parseInt(datos.personas, 10) || 2;
-    const comentarios = String(datos.comentarios || "").trim().slice(0, 300);
-
-    if (!nombre || !telefono) return respuesta({ ok: false, error: "Faltan datos de contacto." });
-
-    // Fecha: "YYYY-MM-DD" interpretada en la zona horaria del proyecto
-    const [año, mes, día] = String(datos.fecha || "").split("-").map(Number);
-    if (!año || !mes || !día) return respuesta({ ok: false, error: "Elegí un día válido." });
-
-    const fecha = new Date(año, mes - 1, día);
-    if (!DIAS_PERMITIDOS.includes(fecha.getDay())) {
-      return respuesta({ ok: false, error: "Solo tomamos reservas para viernes y sábados." });
-    }
-
-    if (!HORARIOS_VALIDOS.includes(datos.hora)) {
-      return respuesta({ ok: false, error: "Elegí un horario entre las 20:00 y las 21:15 hs." });
-    }
-
-    const [hora, minutos] = datos.hora.split(":").map(Number);
-    const inicio = new Date(año, mes - 1, día, hora, minutos, 0);
-    const fin = new Date(inicio.getTime() + DURACION_MIN * 60 * 1000);
-
-    const calendario = obtenerCalendario();
-
-    // Control simple de cupo por horario
-    const ocupados = calendario.getEvents(inicio, inicio).length;
-    if (ocupados >= MAX_RESERVAS_POR_HORARIO) {
-      return respuesta({ ok: false, error: "Ese horario ya está completo. Probá con otro horario o día." });
-    }
-
-    const titulo = `${nombre} · ${personas} ${personas === 1 ? "persona" : "personas"}`;
-    const descripcion = [
-      `Teléfono: ${telefono}`,
-      `Personas: ${personas}`,
-      comentarios ? `Comentarios: ${comentarios}` : "",
-      "",
-      "Reserva creada desde la web.",
-    ].filter(Boolean).join("\n");
-
-    calendario.createEvent(titulo, inicio, fin, {
-      description: descripcion,
-      location: "Av. San Martín 1960, Caballito, CABA",
-    });
-
-    if (EMAIL_AVISOS) {
-      MailApp.sendEmail(
-        EMAIL_AVISOS,
-        `Nueva reserva: ${nombre} · ${datos.hora} hs`,
-        descripcion + `\nFecha: ${fechaLegible(inicio)} ${datos.hora} hs`
-      );
-    }
-
-    return respuesta({ ok: true, fechaTexto: fechaLegible(inicio) });
+    resultado = p.accion === "reservar" ? reservar(p) : consultarDisponibilidad(p);
   } catch (error) {
-    return respuesta({ ok: false, error: "No pudimos registrar la reserva. Escribinos por Instagram." });
+    resultado = { ok: false, error: "No pudimos procesar la consulta. Escribinos por Instagram." };
   }
+  return respuesta(resultado, p.callback);
 }
 
-/* Calendario dedicado "Reservas frada.", se crea solo si no existe */
+/* Lugares libres por horario para todos los viernes y sábados del rango pedido */
+function consultarDisponibilidad(p) {
+  const desde = parsearFecha(p.desde);
+  const hasta = parsearFecha(p.hasta);
+  if (!desde || !hasta) return { ok: false, error: "Rango inválido." };
+
+  const fin = new Date(hasta.getFullYear(), hasta.getMonth(), hasta.getDate() + 1);
+  const eventos = obtenerCalendario().getEvents(desde, fin);
+  const dias = {};
+
+  for (let d = new Date(desde.getFullYear(), desde.getMonth(), desde.getDate()); d < fin;
+       d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+    if (!DIAS_PERMITIDOS.includes(d.getDay())) continue;
+
+    const clave = aISO(d);
+    dias[clave] = {};
+    HORARIOS_VALIDOS.forEach((hora) => {
+      const { inicio, fin: finTurno } = ventana(d, hora);
+      dias[clave][hora] = CAPACIDAD_PERSONAS - personasMaximasOcupadas(eventos, inicio, finTurno);
+    });
+  }
+  return { ok: true, dias: dias };
+}
+
+function reservar(p) {
+  const nombre = String(p.nombre || "").trim().slice(0, 80);
+  const telefono = String(p.telefono || "").trim().slice(0, 40);
+  const email = String(p.email || "").trim().slice(0, 120);
+  const personas = parseInt(p.personas, 10) || PERSONAS_POR_DEFECTO;
+  const comentarios = String(p.comentarios || "").trim().slice(0, 300);
+
+  if (!nombre || !telefono) return { ok: false, error: "Faltan datos de contacto." };
+  if (personas < 1 || personas > 8) return { ok: false, error: "Elegí una cantidad de personas válida." };
+
+  const fecha = parsearFecha(p.fecha);
+  if (!fecha) return { ok: false, error: "Elegí un día válido." };
+  if (!DIAS_PERMITIDOS.includes(fecha.getDay())) {
+    return { ok: false, error: "Solo tomamos reservas para viernes y sábados." };
+  }
+  if (!HORARIOS_VALIDOS.includes(p.hora)) {
+    return { ok: false, error: "Elegí un horario entre las 20:00 y las 21:15 hs." };
+  }
+
+  const { inicio, fin } = ventana(fecha, p.hora);
+  const calendario = obtenerCalendario();
+  const ocupadas = personasMaximasOcupadas(calendario.getEvents(inicio, fin), inicio, fin);
+
+  if (ocupadas + personas > CAPACIDAD_PERSONAS) {
+    return { ok: false, error: `No hay lugar para ${personas} personas en ese horario. Probá con menos personas u otro horario.` };
+  }
+
+  const tokenRecibido = String(p.token || "");
+  const token = /^[A-Za-z0-9-]{20,64}$/.test(tokenRecibido) ? tokenRecibido : Utilities.getUuid();
+  const titulo = `${nombre} · ${personas} ${personas === 1 ? "persona" : "personas"}`;
+  const descripcion = [
+    `Teléfono: <a href="tel:${telefono.replace(/[^\d+]/g, "")}">${telefono}</a>`,
+    email ? `Email: ${email}` : "",
+    `Personas: ${personas}`,
+    comentarios ? `Comentarios: ${comentarios}` : "",
+    "",
+    "Reserva creada desde la web.",
+  ].filter(Boolean).join("\n");
+
+  const evento = calendario.createEvent(titulo, inicio, fin, { description: descripcion });
+  evento.setTag("personas", String(personas));
+  evento.setTag("token", token);
+
+  const fechaTexto = fechaLegible(inicio);
+  const linkCancelar = urlCancelar(token);
+
+  if (emailValido(email)) {
+    try {
+      const textoPlano = [
+        `Hola ${nombre}, tu reserva en frada. está confirmada.`,
+        "",
+        `Día: ${fechaTexto}`,
+        `Horario: ${p.hora} hs`,
+        `Personas: ${personas}`,
+        `Dirección: ${DIRECCION}`,
+        "",
+        "Si no podés venir, cancelá tu reserva desde este link:",
+        linkCancelar,
+        "",
+        "Un paréntesis en tu día.",
+      ].join("\n");
+
+      MailApp.sendEmail({
+        to: email,
+        name: "frada.",
+        subject: `Reserva confirmada · ${fechaTexto} a las ${p.hora} hs`,
+        body: textoPlano,
+        htmlBody: htmlConfirmacion(nombre, fechaTexto, p.hora, personas, linkCancelar),
+      });
+    } catch (error) {
+      // Si el mail falla, la reserva igual queda registrada y la pantalla muestra el link.
+    }
+  }
+
+  if (EMAIL_AVISOS) {
+    try {
+      MailApp.sendEmail(
+        EMAIL_AVISOS,
+        `Nueva reserva: ${nombre} · ${p.hora} hs`,
+        descripcion + `\nFecha: ${fechaTexto} ${p.hora} hs`
+      );
+    } catch (error) {
+      // Mismo criterio: el aviso al local no bloquea la reserva.
+    }
+  }
+
+  return { ok: true, fechaTexto: fechaTexto, cancelUrl: linkCancelar };
+}
+
+/* Cancela la reserva que tiene ese token: queda registrada, pero sin personas ni lugar ocupado */
+function cancelarPorToken(token) {
+  if (!token) return "El link de cancelación no es válido.";
+
+  const ahora = new Date();
+  const hasta = new Date(ahora.getTime() + 366 * 24 * 60 * 60 * 1000);
+  const eventos = obtenerCalendario().getEvents(ahora, hasta);
+  const evento = eventos.find((ev) => ev.getTag("token") === token);
+
+  if (!evento) {
+    return "No encontramos esa reserva. Puede que ya haya pasado la fecha o que esté cancelada. Si necesitás ayuda, escribinos por Instagram.";
+  }
+  if (evento.getTag("cancelada") === "1") {
+    return "Esta reserva ya estaba cancelada.";
+  }
+
+  evento.setTitle("CANCELADA · " + evento.getTitle());
+  evento.setTag("personas", "0");
+  evento.setTag("cancelada", "1");
+  return "Tu reserva fue cancelada. Gracias por avisar, esperamos verte en otra oportunidad.";
+}
+
+function paginaCancelacion(token) {
+  const mensaje = cancelarPorToken(token);
+  return HtmlService.createHtmlOutput(
+    `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>frada. · Cancelación</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; background: #f6f1e8; color: #2a2526; text-align: center; padding: 3rem 1.5rem; line-height: 1.5; }
+    h1 { color: #3d3839; font-size: 2rem; margin-bottom: 1rem; }
+    p { font-size: 1.05rem; max-width: 480px; margin: 0 auto 1rem; }
+    a { color: #e0653a; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>frada.</h1>
+  <p>${mensaje}</p>
+  <p><a href="${URL_SITIO}">Volver a la página</a></p>
+</body>
+</html>`
+  ).setTitle("frada. · Cancelación");
+}
+
+/* Máximo de personas sentadas al mismo tiempo dentro de la ventana [inicio, fin] */
+function personasMaximasOcupadas(eventos, inicio, fin) {
+  const puntos = [inicio];
+  eventos.forEach((ev) => {
+    const t = ev.getStartTime();
+    if (t > inicio && t < fin) puntos.push(t);
+  });
+
+  let maximo = 0;
+  puntos.forEach((t) => {
+    const ocupadas = eventos
+      .filter((ev) => ev.getStartTime() <= t && ev.getEndTime() > t)
+      .reduce((total, ev) => total + personasDe(ev), 0);
+    maximo = Math.max(maximo, ocupadas);
+  });
+  return maximo;
+}
+
+function personasDe(evento) {
+  const valor = parseInt(evento.getTag("personas"), 10);
+  return isNaN(valor) ? PERSONAS_POR_DEFECTO : valor;
+}
+
+function urlCancelar(token) {
+  return `${ScriptApp.getService().getUrl()}?accion=cancelar&token=${token}`;
+}
+
+function emailValido(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "");
+}
+
+function parsearFecha(texto) {
+  const [año, mes, día] = String(texto || "").split("-").map(Number);
+  if (!año || !mes || !día) return null;
+  return new Date(año, mes - 1, día);
+}
+
+function aISO(d) {
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const día = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${día}`;
+}
+
+function ventana(fecha, hora) {
+  const [h, m] = hora.split(":").map(Number);
+  const inicio = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate(), h, m, 0);
+  const fin = new Date(inicio.getTime() + DURACION_MIN * 60 * 1000);
+  return { inicio, fin };
+}
+
 function obtenerCalendario() {
   const existentes = CalendarApp.getCalendarsByName(NOMBRE_CALENDARIO);
   return existentes.length ? existentes[0] : CalendarApp.createCalendar(NOMBRE_CALENDARIO);
@@ -92,8 +257,68 @@ function fechaLegible(d) {
   return `${dias[d.getDay()]} ${d.getDate()} de ${meses[d.getMonth()]}`;
 }
 
-function respuesta(objeto) {
-  return ContentService
-    .createTextOutput(JSON.stringify(objeto))
+/* Con "callback" responde JSONP (no depende de CORS); sin él, responde JSON normal */
+function respuesta(objeto, callback) {
+  const json = JSON.stringify(objeto);
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(callback || "")) {
+    return ContentService.createTextOutput(`${callback}(${json})`)
+      .setMimeType(ContentService.MimeType.JAVASCRIPT);
+  }
+  return ContentService.createTextOutput(json)
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+/* Mail de confirmación con los colores de frada. */
+function htmlConfirmacion(nombre, fechaTexto, hora, personas, linkCancelar) {
+  const fila = (etiqueta, valor) => `
+    <tr>
+      <td style="padding:10px 18px;font-size:13px;color:#6e6563;border-bottom:1px solid #e2d8cc;">${etiqueta}</td>
+      <td style="padding:10px 18px;font-size:15px;font-weight:bold;color:#2a2526;text-align:right;border-bottom:1px solid #e2d8cc;">${valor}</td>
+    </tr>`;
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<body style="margin:0;padding:0;background:#f6f1e8;font-family:Arial,Helvetica,sans-serif;color:#2a2526;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f1e8;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#fdfbf7;border-radius:16px;border:1px solid #e2d8cc;">
+          <tr>
+            <td style="background:#2a2526;padding:28px 24px;text-align:center;border-radius:16px 16px 0 0;">
+              <div style="font-size:30px;font-weight:bold;color:#ffffff;">frada.</div>
+              <div style="font-size:14px;color:#f5c65c;margin-top:6px;">Un paréntesis en tu día.</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px 24px 8px;">
+              <p style="margin:0 0 8px;font-size:18px;">Hola ${nombre},</p>
+              <p style="margin:0 0 22px;font-size:15px;line-height:1.5;color:#6e6563;">Tu reserva está confirmada. Te esperamos.</p>
+
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f1e8;border-radius:12px;border:1px solid #e2d8cc;">
+                ${fila("Día", fechaTexto)}
+                ${fila("Horario", `${hora} hs`)}
+                ${fila("Personas", personas)}
+                <tr>
+                  <td style="padding:10px 18px;font-size:13px;color:#6e6563;">Dirección</td>
+                  <td style="padding:10px 18px;font-size:15px;font-weight:bold;color:#2a2526;text-align:right;">${DIRECCION}</td>
+                </tr>
+              </table>
+
+              <p style="margin:26px 0 14px;font-size:14px;line-height:1.5;color:#6e6563;">Si no podés venir, cancelá tu reserva con este botón. El lugar queda libre para otra persona.</p>
+              <div style="text-align:center;margin-bottom:12px;">
+                <a href="${linkCancelar}" style="display:inline-block;background:#e0653a;color:#ffffff;text-decoration:none;padding:13px 28px;border-radius:999px;font-weight:bold;font-size:15px;">Cancelar reserva</a>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 24px 26px;text-align:center;font-size:12px;color:#6e6563;border-top:1px solid #e2d8cc;">
+              Av. San Martín 1960, Caballito · <a href="https://www.instagram.com/frada.ba" style="color:#e0653a;text-decoration:none;font-weight:bold;">@frada.ba</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
 }
