@@ -19,6 +19,8 @@ const DIAS_PERMITIDOS = [5, 6];          // 5 = viernes, 6 = sábado
 const EMAIL_AVISOS = "";                 // mail del local para recibir cada reserva (opcional)
 const DIRECCION = "Av. San Martín 1960, Caballito, CABA";
 const URL_SITIO = "https://frada.pages.dev";
+// Contacto que aparece en el mail y en la cancelación. Para WhatsApp: { nombre: "WhatsApp", url: "https://wa.me/549..." }
+const CONTACTO = { nombre: "Instagram", url: "https://www.instagram.com/frada.ba" };
 
 /* Único punto de entrada. Según "accion" consulta, reserva o cancela. */
 function doGet(e) {
@@ -68,6 +70,7 @@ function reservar(p) {
   const comentarios = String(p.comentarios || "").trim().slice(0, 300);
 
   if (!nombre || !telefono) return { ok: false, error: "Faltan datos de contacto." };
+  if (!emailValido(email)) return { ok: false, error: "Ingresá un email válido para enviarte la confirmación." };
   if (personas < 1 || personas > 8) return { ok: false, error: "Elegí una cantidad de personas válida." };
 
   const fecha = parsearFecha(p.fecha);
@@ -80,58 +83,68 @@ function reservar(p) {
   }
 
   const { inicio, fin } = ventana(fecha, p.hora);
-  const calendario = obtenerCalendario();
-  const ocupadas = personasMaximasOcupadas(calendario.getEvents(inicio, fin), inicio, fin);
-
-  if (ocupadas + personas > CAPACIDAD_PERSONAS) {
-    return { ok: false, error: `No hay lugar para ${personas} personas en ese horario. Probá con menos personas u otro horario.` };
-  }
+  if (inicio <= new Date()) return { ok: false, error: "Ese horario ya pasó. Elegí otro." };
 
   const tokenRecibido = String(p.token || "");
   const token = /^[A-Za-z0-9-]{20,64}$/.test(tokenRecibido) ? tokenRecibido : Utilities.getUuid();
   const titulo = `${nombre} · ${personas} ${personas === 1 ? "persona" : "personas"}`;
   const descripcion = [
-    `Teléfono: <a href="tel:${telefono.replace(/[^\d+]/g, "")}">${telefono}</a>`,
-    email ? `Email: ${email}` : "",
+    `Teléfono: <a href="tel:${telefono.replace(/[^\d+]/g, "")}">${escaparHtml(telefono)}</a>`,
+    `Email: ${escaparHtml(email)}`,
     `Personas: ${personas}`,
-    comentarios ? `Comentarios: ${comentarios}` : "",
+    comentarios ? `Comentarios: ${escaparHtml(comentarios)}` : "",
     "",
     "Reserva creada desde la web.",
   ].filter(Boolean).join("\n");
 
-  const evento = calendario.createEvent(titulo, inicio, fin, { description: descripcion });
-  evento.setTag("personas", String(personas));
-  evento.setTag("token", token);
+  // De a una reserva por vez: así dos personas no pueden quedarse con el mismo último lugar.
+  const turno = LockService.getScriptLock();
+  turno.waitLock(20000);
+  try {
+    const calendario = obtenerCalendario();
+    const ocupadas = personasMaximasOcupadas(calendario.getEvents(inicio, fin), inicio, fin);
+    if (ocupadas + personas > CAPACIDAD_PERSONAS) {
+      return { ok: false, error: `No hay lugar para ${personas} personas en ese horario. Probá con menos personas u otro horario.` };
+    }
+
+    const evento = calendario.createEvent(titulo, inicio, fin, { description: descripcion });
+    evento.setTag("personas", String(personas));
+    evento.setTag("token", token);
+  } finally {
+    turno.releaseLock();
+  }
 
   const fechaTexto = fechaLegible(inicio);
   const linkCancelar = urlCancelar(token);
 
-  if (emailValido(email)) {
-    try {
-      const textoPlano = [
-        `Hola ${nombre}, tu reserva en frada. está confirmada.`,
-        "",
-        `Día: ${fechaTexto}`,
-        `Horario: ${p.hora} hs`,
-        `Personas: ${personas}`,
-        `Dirección: ${DIRECCION}`,
-        "",
-        "Si no podés venir, cancelá tu reserva desde este link:",
-        linkCancelar,
-        "",
-        "Un paréntesis en tu día.",
-      ].join("\n");
+  let emailEnviado = false;
+  try {
+    const textoPlano = [
+      `Hola ${nombre}, tu reserva en frada. está confirmada.`,
+      "",
+      `Día: ${fechaTexto}`,
+      `Horario: ${p.hora} hs`,
+      `Personas: ${personas}`,
+      `Dirección: ${DIRECCION}`,
+      "",
+      "Si no podés venir, cancelá tu reserva desde este link:",
+      linkCancelar,
+      "",
+      `Si tenés problemas, escribinos por ${CONTACTO.nombre}: ${CONTACTO.url}`,
+      "",
+      "Un paréntesis en tu día.",
+    ].join("\n");
 
-      MailApp.sendEmail({
-        to: email,
-        name: "frada.",
-        subject: `Reserva confirmada · ${fechaTexto} a las ${p.hora} hs`,
-        body: textoPlano,
-        htmlBody: htmlConfirmacion(nombre, fechaTexto, p.hora, personas, linkCancelar),
-      });
-    } catch (error) {
-      // Si el mail falla, la reserva igual queda registrada y la pantalla muestra el link.
-    }
+    MailApp.sendEmail({
+      to: email,
+      name: "frada.",
+      subject: `Reserva confirmada · ${fechaTexto} a las ${p.hora} hs`,
+      body: textoPlano,
+      htmlBody: htmlConfirmacion(escaparHtml(nombre), fechaTexto, p.hora, personas, linkCancelar),
+    });
+    emailEnviado = true;
+  } catch (error) {
+    // Si el mail falla, la reserva igual queda registrada y la página avisa que guarde el link.
   }
 
   if (EMAIL_AVISOS) {
@@ -146,21 +159,20 @@ function reservar(p) {
     }
   }
 
-  return { ok: true, fechaTexto: fechaTexto, cancelUrl: linkCancelar };
+  return { ok: true, fechaTexto: fechaTexto, cancelUrl: linkCancelar, emailEnviado: emailEnviado };
 }
 
-/* Cancela la reserva que tiene ese token: queda registrada, pero sin personas ni lugar ocupado */
-function cancelarPorToken(token) {
-  if (!token) return "El link de cancelación no es válido.";
-
+/* Próxima reserva que tiene ese token, o undefined */
+function buscarPorToken(token) {
   const ahora = new Date();
   const hasta = new Date(ahora.getTime() + 366 * 24 * 60 * 60 * 1000);
-  const eventos = obtenerCalendario().getEvents(ahora, hasta);
-  const evento = eventos.find((ev) => ev.getTag("token") === token);
+  return obtenerCalendario().getEvents(ahora, hasta).find((ev) => ev.getTag("token") === token);
+}
 
-  if (!evento) {
-    return "No encontramos esa reserva. Puede que ya haya pasado la fecha o que esté cancelada. Si necesitás ayuda, escribinos por Instagram.";
-  }
+/* Cancela la reserva que tiene ese token. La llama el botón de paginaCancelacion. Queda registrada, pero sin personas ni lugar ocupado */
+function cancelarPorToken(token) {
+  const evento = token ? buscarPorToken(token) : null;
+  if (!evento) return "No encontramos esa reserva. Puede que ya haya pasado la fecha.";
   if (evento.getTag("cancelada") === "1") {
     return "Esta reserva ya estaba cancelada.";
   }
@@ -171,8 +183,38 @@ function cancelarPorToken(token) {
   return "Tu reserva fue cancelada. Gracias por avisar, esperamos verte en otra oportunidad.";
 }
 
+/* Abrir el link solo muestra la reserva: se cancela recién al tocar el botón */
 function paginaCancelacion(token) {
-  const mensaje = cancelarPorToken(token);
+  const evento = token ? buscarPorToken(token) : null;
+  const activa = evento && evento.getTag("cancelada") !== "1";
+  let mensaje = "No encontramos esa reserva. Puede que ya haya pasado la fecha.";
+  if (evento && !activa) mensaje = "Esta reserva ya estaba cancelada.";
+  if (activa) {
+    const inicio = evento.getStartTime();
+    const hora = Utilities.formatDate(inicio, Session.getScriptTimeZone(), "HH:mm");
+    mensaje = `¿Querés cancelar tu reserva del ${fechaLegible(inicio)} a las ${hora} hs?`;
+  }
+
+  // El token ya coincidió con una reserva guardada, que solo admite letras, números y guiones.
+  const boton = activa ? `
+  <p><button id="cancelar" type="button">Sí, cancelar reserva</button></p>
+  <script>
+    const boton = document.getElementById("cancelar");
+    const mensaje = document.getElementById("mensaje");
+    boton.addEventListener("click", () => {
+      boton.disabled = true;
+      boton.textContent = "Cancelando...";
+      google.script.run
+        .withSuccessHandler((texto) => { mensaje.textContent = texto; boton.remove(); })
+        .withFailureHandler(() => {
+          mensaje.textContent = "No pudimos cancelar la reserva. Probá de nuevo o escribinos.";
+          boton.disabled = false;
+          boton.textContent = "Sí, cancelar reserva";
+        })
+        .cancelarPorToken("${token}");
+    });
+  </script>` : "";
+
   return HtmlService.createHtmlOutput(
     `<!DOCTYPE html>
 <html lang="es">
@@ -185,12 +227,16 @@ function paginaCancelacion(token) {
     h1 { color: #3d3839; font-size: 2rem; margin-bottom: 1rem; }
     p { font-size: 1.05rem; max-width: 480px; margin: 0 auto 1rem; }
     a { color: #e0653a; font-weight: bold; }
+    button { background: #e0653a; color: #fff; border: 0; border-radius: 999px; padding: 13px 28px; font: bold 1rem Arial, Helvetica, sans-serif; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .chica { font-size: 0.85rem; color: #6e6563; margin-top: 2rem; }
   </style>
 </head>
 <body>
   <h1>frada.</h1>
-  <p>${mensaje}</p>
-  <p><a href="${URL_SITIO}">Volver a la página</a></p>
+  <p id="mensaje" role="status">${mensaje}</p>${boton}
+  <p><a href="${URL_SITIO}" target="_top">Volver a la página</a></p>
+  <p class="chica">Si tenés problemas, <a href="${CONTACTO.url}" target="_blank" rel="noopener">escribinos por ${CONTACTO.nombre}</a>.</p>
 </body>
 </html>`
   ).setTitle("frada. · Cancelación");
@@ -221,6 +267,11 @@ function personasDe(evento) {
 
 function urlCancelar(token) {
   return `${ScriptApp.getService().getUrl()}?accion=cancelar&token=${token}`;
+}
+
+/* Evita que lo que escribe el cliente se interprete como código en el mail o en el calendario */
+function escaparHtml(texto) {
+  return texto.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function emailValido(email) {
@@ -308,6 +359,7 @@ function htmlConfirmacion(nombre, fechaTexto, hora, personas, linkCancelar) {
               <div style="text-align:center;margin-bottom:12px;">
                 <a href="${linkCancelar}" style="display:inline-block;background:#e0653a;color:#ffffff;text-decoration:none;padding:13px 28px;border-radius:999px;font-weight:bold;font-size:15px;">Cancelar reserva</a>
               </div>
+              <p style="margin:18px 0 12px;font-size:12px;line-height:1.5;color:#6e6563;text-align:center;">Si tenés problemas, <a href="${CONTACTO.url}" style="color:#e0653a;font-weight:bold;">escribinos por ${CONTACTO.nombre}</a>.</p>
             </td>
           </tr>
           <tr>

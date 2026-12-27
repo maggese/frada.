@@ -6,6 +6,8 @@
 
 const CONFIG = {
   endpointReservas: "https://script.google.com/macros/s/AKfycbw_eS8cyzDVev9oLh8JagdE6IgIzxMSBXm2hkFihwKwEnK48IB2qdflLgH7iWbBqiLq/exec",
+  // Aparece después de reservar. Para WhatsApp: { nombre: "WhatsApp", url: "https://wa.me/549..." }
+  contacto: { nombre: "Instagram", url: "https://www.instagram.com/frada.ba" },
 };
 
 const HORARIOS = ["20:00", "20:15", "20:30", "20:45", "21:00", "21:15"];
@@ -45,22 +47,28 @@ function mostrar(texto, tipo = "") {
   mensaje.className = `mensaje ${tipo}`;
 }
 
-/* Muestra debajo del mensaje el link para cancelar la reserva */
-function agregarLinkCancelar(url, email) {
-  const texto = document.createElement("span");
-  texto.textContent = email
-    ? " Te enviamos la confirmación a tu mail. Si necesitás cancelar, también podés usar este link: "
-    : " Guardá este link si necesitás cancelar: ";
-
+function crearEnlace(texto, url) {
   const enlace = document.createElement("a");
   enlace.href = url;
   enlace.target = "_blank";
   enlace.rel = "noopener";
-  enlace.textContent = "Cancelar reserva";
-  enlace.style.color = "#e0653a";
-  enlace.style.fontWeight = "600";
+  enlace.textContent = texto;
+  return enlace;
+}
 
-  mensaje.append(document.createElement("br"), texto, enlace);
+/* Debajo de la confirmación: cómo cancelar y, en letra chica, el contacto del local */
+function agregarAyuda(urlCancelar, email, emailEnviado) {
+  const cancelar = document.createElement("span");
+  if (emailEnviado) {
+    cancelar.append(`Te enviamos la confirmación a ${email}. Podés cancelar la reserva desde ese email.`);
+  } else {
+    cancelar.append("No pudimos enviarte el email. Guardá este link por si necesitás cancelar: ", crearEnlace("Cancelar reserva", urlCancelar));
+  }
+
+  const ayuda = document.createElement("small");
+  ayuda.append("Si tenés problemas, ", crearEnlace(`escribinos por ${CONFIG.contacto.nombre}`, CONFIG.contacto.url), ".");
+
+  mensaje.append(cancelar, ayuda);
 }
 
 /* Consulta o registra usando JSONP: una etiqueta <script> no está sujeta a CORS */
@@ -294,8 +302,8 @@ formulario.addEventListener("submit", async (evento) => {
       return;
     }
 
-    mostrar(`¡Listo, ${nombre}! Tu mesa para el ${res.fechaTexto} a las ${horaElegida} hs está reservada.`, "ok");
-    agregarLinkCancelar(`${CONFIG.endpointReservas}?accion=cancelar&token=${token}`, email);
+    mostrar(`¡Reserva confirmada, ${nombre}! Tu mesa para el ${res.fechaTexto} a las ${horaElegida} hs está reservada.`, "ok");
+    agregarAyuda(`${CONFIG.endpointReservas}?accion=cancelar&token=${token}`, email, res.emailEnviado !== false);
     resetearFormulario();
 
     cargarDisponibilidad();
