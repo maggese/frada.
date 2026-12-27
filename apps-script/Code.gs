@@ -220,7 +220,6 @@ function paginaCancelacion(token) {
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>frada. · Cancelación</title>
   <style>
     body { font-family: Arial, Helvetica, sans-serif; background: #f6f1e8; color: #2a2526; text-align: center; padding: 3rem 1.5rem; line-height: 1.5; }
@@ -239,7 +238,8 @@ function paginaCancelacion(token) {
   <p class="chica">Si tenés problemas, <a href="${CONTACTO.url}" target="_blank" rel="noopener">escribinos por ${CONTACTO.nombre}</a>.</p>
 </body>
 </html>`
-  ).setTitle("frada. · Cancelación");
+  ).setTitle("frada. · Cancelación")
+    .addMetaTag("viewport", "width=device-width, initial-scale=1"); // Google ignora el <meta> del HTML
 }
 
 /* Máximo de personas sentadas al mismo tiempo dentro de la ventana [inicio, fin] */

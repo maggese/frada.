@@ -303,7 +303,7 @@ formulario.addEventListener("submit", async (evento) => {
     }
 
     mostrar(`¡Reserva confirmada, ${nombre}! Tu mesa para el ${res.fechaTexto} a las ${horaElegida} hs está reservada.`, "ok");
-    agregarAyuda(`${CONFIG.endpointReservas}?accion=cancelar&token=${token}`, email, res.emailEnviado !== false);
+    agregarAyuda(`${CONFIG.endpointReservas}?accion=cancelar&token=${token}`, email, res.emailEnviado === true);
     resetearFormulario();
 
     cargarDisponibilidad();
