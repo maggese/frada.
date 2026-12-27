@@ -220,7 +220,7 @@ form { display: flex; flex-direction: column; gap: 1rem; }
 .campo select,
 .campo textarea {
   font: inherit;
-  font-size: 0.98rem;
+  font-size: 1rem; /* con menos de 16px, el iPhone hace zoom al tocar el campo */
   font-weight: 400;
   padding: 0.8rem 0.95rem;
   border: 1px solid var(--borde);
@@ -238,7 +238,7 @@ form { display: flex; flex-direction: column; gap: 1rem; }
 }
 .campo textarea { resize: vertical; }
 
-.mensaje { font-size: 0.95rem; min-height: 1.4em; }
+.mensaje { font-size: 0.95rem; min-height: 1.4em; overflow-wrap: anywhere; } /* un email largo no ensancha la página */
 .mensaje span, .mensaje small { display: block; margin-top: 0.5rem; }
 .mensaje small { font-size: 0.8rem; font-weight: 400; color: var(--texto-suave); }
 .mensaje a { color: var(--naranja); font-weight: 600; }
@@ -548,7 +548,7 @@ form { display: flex; flex-direction: column; gap: 1rem; }
   cursor: pointer;
   transition: all 0.15s;
 }
-.horario:hover:not(:disabled) { border-color: var(--naranja); color: var(--naranja); }
+.horario:hover:not(:disabled):not(.seleccionado) { border-color: var(--naranja); color: var(--naranja); }
 .horario.seleccionado { background: var(--naranja); border-color: var(--naranja); color: #fff; }
 .horario:disabled {
   background: #f1ece5;
@@ -559,5 +559,11 @@ form { display: flex; flex-direction: column; gap: 1rem; }
 }
 
 @media (max-width: 768px) {
+  .cal-nav { width: 44px; height: 44px; }
   .horarios { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 380px) {
+  .calendario { padding: 0.7rem; }
+  .calendario-semana, .calendario-dias { gap: 3px; }
+  .cal-dia.con-lugar::after { bottom: 3px; width: 4px; height: 4px; }
 }
