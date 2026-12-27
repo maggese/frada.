@@ -65,7 +65,10 @@ Reglas que aplica el backend (además de las del formulario):
 - Solo horarios entre 20:00 y 21:15 (intervalos de 15 minutos).
 - Duración estimada de la mesa: 90 minutos (`DURACION_MIN`).
 - Hasta 30 personas al mismo tiempo (`CAPACIDAD_PERSONAS`).
+- El email es obligatorio: ahí llega la confirmación, con un botón para cancelar. Abrir el link no cancela; hay que confirmar en la página.
 - Opcional: envío de un mail de aviso al local (`EMAIL_AVISOS`).
+
+Para actualizar el script sin cambiar la URL: pegar `Code.gs` → **Guardar** → **Implementar → Administrar implementaciones** → lápiz → Versión: **Nueva versión** → **Implementar**.
 
 ### Instalación del backend (una sola vez, desde la cuenta de Google del local)
 
@@ -97,6 +100,7 @@ Mientras `endpointReservas` esté vacío, el formulario muestra un aviso de que 
 | Horario de reservas | `HORARIOS` en `public/script.js` y `HORARIOS_VALIDOS` en `Code.gs` |
 | Reseñas | Tarjetas `.tarjeta-resena` en `public/index.html` y la calificación de la sección |
 | Fotos | Reemplazar los archivos de `public/assets/` respetando el nombre |
+| Contacto (Instagram o WhatsApp) | `CONFIG.contacto` en `public/script.js`, `CONTACTO` en `Code.gs` y los links de `public/index.html` |
 | Capacidad del sector de reservas | `CAPACIDAD_PERSONAS` en `Code.gs` |
 | Colores | Variables `:root` al inicio de `public/styles.css` |
 
